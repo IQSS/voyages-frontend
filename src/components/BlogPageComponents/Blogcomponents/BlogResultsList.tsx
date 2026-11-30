@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { useDispatch, useSelector } from 'react-redux';
 import { Link } from 'react-router-dom';
@@ -105,6 +105,7 @@ const BlogResultsList: React.FC = () => {
   const [totalResultsCount, setTotalResultsCount] = useState(0);
   const [page, setPage] = useState<number>(1);
   const [loading, setLoading] = useState(false);
+  const latestRequest = useRef(0);
 
   // Build filters based on current state
   const buildFilters = useCallback((): BlogFilter[] => {
@@ -138,6 +139,7 @@ const BlogResultsList: React.FC = () => {
 
   // Fetch blog data
   const fetchDataBlog = useCallback(async () => {
+    const requestId = ++latestRequest.current;
     setLoading(true);
     if (!isTagResolved) {
       return;
@@ -158,18 +160,19 @@ const BlogResultsList: React.FC = () => {
 
       const response = await dispatch(fetchBlogData(dataSend)).unwrap();
 
-      if (response) {
+      if (response && requestId === latestRequest.current) {
         const { results, count } = response;
         dispatch(setBlogData(results));
         setTotalResultsCount(Number(count) || 0);
       }
     } catch (error) {
+      if (requestId !== latestRequest.current) return;
       console.error('Failed to fetch blog data:', error);
       // Optionally dispatch an error action or show error state
       dispatch(setBlogData([]));
       setTotalResultsCount(0);
     } finally {
-      setLoading(false);
+      if (requestId === latestRequest.current) setLoading(false);
     }
   }, [dispatch, buildFilters, page, inputSearchValue, isTagResolved]);
 
@@ -198,6 +201,7 @@ const BlogResultsList: React.FC = () => {
   // Cleanup on unmount
   useEffect(() => {
     return () => {
+      latestRequest.current += 1;
       dispatch(setBlogPost({} as BlogDataProps));
     };
   }, [dispatch]);
