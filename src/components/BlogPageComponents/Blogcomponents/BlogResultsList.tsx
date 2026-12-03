@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { useDispatch, useSelector } from 'react-redux';
 import { Link } from 'react-router-dom';
@@ -8,6 +8,7 @@ import defaultImage from '@/assets/voyage-blog.png';
 import MetaTag from '@/components/MetaTag/MetaTag';
 import NoDataState from '@/components/NoResultComponents/NoDataState';
 import BlogPageButton from '@/components/SelectorComponents/ButtonComponents/BlogPageButton';
+import { fetchBlogAutoCompleted } from '@/fetch/blogFetch/fetchBlogAutoCompleted';
 import { fetchBlogData } from '@/fetch/blogFetch/fetchBlogData';
 import { usePageRouter } from '@/hooks/usePageRouter';
 import { setBlogData, setBlogPost } from '@/redux/getBlogDataSlice';
@@ -19,9 +20,13 @@ import {
   BlogDataPropsRequest,
   BlogFilter,
   InitialStateBlogProps,
+  ResultAutoList,
 } from '@/share/InterfaceTypesBlog';
+import {
+  blogTagNameFromRouteSlug,
+  blogTagSlugFromName,
+} from '@/utils/functions/blogRoutes';
 import { formatTextURL } from '@/utils/functions/formatText';
-import { blogTagNameFromRouteSlug } from '@/utils/functions/blogRoutes';
 import '@/style/blogs.scss';
 
 const IMAGES_PER_PAGE = 12;
@@ -35,16 +40,63 @@ const BlogResultsList: React.FC = () => {
     data: BlogData,
     searchAutoKey,
     searchAutoValue,
+    blogAutoLists,
   } = useSelector(
     (state: RootState) => state.getBlogData as InitialStateBlogProps,
   );
-  const routeSearchValue = useMemo(
-    () => blogTagNameFromRouteSlug(blogURL),
-    [blogURL],
-  );
+  const routeSlug = blogURL?.trim() || '';
   const { languageValue } = useSelector(
     (state: RootState) => state.getLanguages,
   );
+  const [resolvedTag, setResolvedTag] = useState({ slug: '', name: '' });
+  const isTagResolved = !routeSlug || resolvedTag.slug === routeSlug;
+  const routeSearchValue = isTagResolved ? resolvedTag.name : '';
+
+  useEffect(() => {
+    if (!routeSlug) {
+      setResolvedTag({ slug: '', name: '' });
+      return;
+    }
+    const matchSlug = (items: ResultAutoList[] = []) =>
+      items.find((item) => blogTagSlugFromName(item.value) === routeSlug);
+
+    const known = matchSlug(blogAutoLists);
+    if (known) {
+      setResolvedTag({ slug: routeSlug, name: known.value });
+      return;
+    }
+    if (resolvedTag.slug === routeSlug) {
+      return;
+    }
+
+    const fallbackName = blogTagNameFromRouteSlug(routeSlug);
+    const queryWord = fallbackName
+      .split(' ')
+      .reduce(
+        (longest, word) => (word.length > longest.length ? word : longest),
+        '',
+      );
+    let cancelled = false;
+
+    fetchBlogAutoCompleted({
+      varName: 'tags__name',
+      querystr: queryWord,
+      offset: 0,
+      limit: 100,
+      filter: [{ op: 'exact', varName: 'language', searchTerm: languageValue }],
+    })
+      .then((response) => matchSlug(response?.suggested_values)?.value)
+      .catch(() => undefined)
+      .then((name) => {
+        if (!cancelled) {
+          setResolvedTag({ slug: routeSlug, name: name || fallbackName });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [routeSlug, blogAutoLists, languageValue, resolvedTag.slug]);
   const { inputSearchValue } = useSelector(
     (state: RootState) => state.getCommonGlobalSearch,
   );
@@ -53,6 +105,7 @@ const BlogResultsList: React.FC = () => {
   const [totalResultsCount, setTotalResultsCount] = useState(0);
   const [page, setPage] = useState<number>(1);
   const [loading, setLoading] = useState(false);
+  const latestRequest = useRef(0);
 
   // Build filters based on current state
   const buildFilters = useCallback((): BlogFilter[] => {
@@ -82,16 +135,15 @@ const BlogResultsList: React.FC = () => {
     }
 
     return filters;
-  }, [
-    languageValue,
-    searchAutoValue,
-    searchAutoKey,
-    routeSearchValue,
-  ]);
+  }, [languageValue, searchAutoValue, searchAutoKey, routeSearchValue]);
 
   // Fetch blog data
   const fetchDataBlog = useCallback(async () => {
+    const requestId = ++latestRequest.current;
     setLoading(true);
+    if (!isTagResolved) {
+      return;
+    }
 
     try {
       const filters = buildFilters();
@@ -108,20 +160,21 @@ const BlogResultsList: React.FC = () => {
 
       const response = await dispatch(fetchBlogData(dataSend)).unwrap();
 
-      if (response) {
+      if (response && requestId === latestRequest.current) {
         const { results, count } = response;
         dispatch(setBlogData(results));
         setTotalResultsCount(Number(count) || 0);
       }
     } catch (error) {
+      if (requestId !== latestRequest.current) return;
       console.error('Failed to fetch blog data:', error);
       // Optionally dispatch an error action or show error state
       dispatch(setBlogData([]));
       setTotalResultsCount(0);
     } finally {
-      setLoading(false);
+      if (requestId === latestRequest.current) setLoading(false);
     }
-  }, [dispatch, buildFilters, page, inputSearchValue]);
+  }, [dispatch, buildFilters, page, inputSearchValue, isTagResolved]);
 
   // Reset to first page when filters change
   const resetToFirstPage = useCallback(() => {
@@ -148,6 +201,7 @@ const BlogResultsList: React.FC = () => {
   // Cleanup on unmount
   useEffect(() => {
     return () => {
+      latestRequest.current += 1;
       dispatch(setBlogPost({} as BlogDataProps));
     };
   }, [dispatch]);
